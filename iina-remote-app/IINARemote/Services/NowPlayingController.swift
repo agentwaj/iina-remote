@@ -13,12 +13,14 @@ import Observation
 @Observable
 final class NowPlayingController {
     private static let skipInterval: Double = 5
+    private static let minimumSilence: Duration = .seconds(1)
 
     /// Why the lock screen controls couldn't start; empty when fine.
     private(set) var errorMessage = ""
 
     @ObservationIgnored private weak var manager: WebSocketManager?
     @ObservationIgnored private var silencePlayer: AVAudioPlayer?
+    @ObservationIgnored private var silenceStartedAt = ContinuousClock.now
     @ObservationIgnored private var interruptionTask: Task<Void, Never>?
     @ObservationIgnored private var commandTargets: [(MPRemoteCommand, Any)] = []
 
@@ -28,7 +30,9 @@ final class NowPlayingController {
     func update(from manager: WebSocketManager) {
         self.manager = manager
 
-        guard manager.connectionStatus == .connected else {
+        // Kept through a dropped connection, so the lock screen can still
+        // resume playback: its commands reconnect. Disconnecting clears playback.
+        guard manager.connectionStatus == .connected || manager.playback != nil else {
             stop()
             return
         }
@@ -36,6 +40,7 @@ final class NowPlayingController {
         if !isActive {
             start()
         }
+        syncSilence(with: manager.playback)
         publishInfo(title: manager.currentTitle, playback: manager.playback)
     }
 
@@ -54,6 +59,7 @@ final class NowPlayingController {
                 throw NowPlayingError.couldNotPlay
             }
             silencePlayer = player
+            silenceStartedAt = .now
         } catch {
             // Without audio there are no lock screen controls, but the app
             // itself still works. Tried again on the next update.
@@ -64,6 +70,28 @@ final class NowPlayingController {
 
         registerCommands()
         observeInterruptions()
+
+        // If IINA is already paused, play the silence briefly anyway: iOS only
+        // makes an app the Now Playing app once it has actually played.
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.minimumSilence)
+            guard let self, let manager else { return }
+            syncSilence(with: manager.playback)
+        }
+    }
+
+    /// iOS sets the lock screen's play/pause button from whether the app is
+    /// actually playing audio, not from the reported rate, so the silence
+    /// follows IINA. While it's paused, iOS suspends the app after a few seconds.
+    private func syncSilence(with playback: PlaybackState?) {
+        guard let player = silencePlayer else { return }
+        let isIINAPlaying = playback.map { !$0.paused } ?? false
+
+        if isIINAPlaying {
+            if !player.isPlaying { player.play() }
+        } else if player.isPlaying, ContinuousClock.now >= silenceStartedAt + Self.minimumSilence {
+            player.pause()
+        }
     }
 
     private func stop() {
@@ -97,7 +125,8 @@ final class NowPlayingController {
                 guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       AVAudioSession.InterruptionType(rawValue: rawType) == .ended
                 else { continue }
-                self?.silencePlayer?.play()
+                guard let self, let manager else { continue }
+                syncSilence(with: manager.playback)
             }
         }
     }
@@ -135,12 +164,8 @@ final class NowPlayingController {
         center.previousTrackCommand.isEnabled = false
 
         addTarget(center.togglePlayPauseCommand) { $0.togglePlayPause() }
-        addTarget(center.playCommand) { manager in
-            if manager.playback?.paused == true { manager.togglePlayPause() }
-        }
-        addTarget(center.pauseCommand) { manager in
-            if manager.playback?.paused == false { manager.togglePlayPause() }
-        }
+        addTarget(center.playCommand) { $0.setPaused(false) }
+        addTarget(center.pauseCommand) { $0.setPaused(true) }
         addTarget(center.skipForwardCommand) { $0.sendCommand("forward") }
         addTarget(center.skipBackwardCommand) { $0.sendCommand("backward") }
         addTarget(center.changePlaybackPositionCommand) { manager, event in
@@ -163,8 +188,11 @@ final class NowPlayingController {
         let target = command.addTarget { [weak self] event in
             nonisolated(unsafe) let event = event
             Task { @MainActor in
-                guard let manager = self?.manager else { return }
+                guard let self, let manager = self.manager else { return }
                 action(manager, event)
+                // Straight away rather than waiting on the view: resuming has
+                // to restart the silence while iOS still lets a background app.
+                self.update(from: manager)
             }
             return .success
         }

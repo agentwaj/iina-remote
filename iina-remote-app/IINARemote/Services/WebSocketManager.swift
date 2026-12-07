@@ -31,6 +31,10 @@ final class WebSocketManager {
     /// Where the user last let go of the scrubber, until IINA reports arriving there.
     @ObservationIgnored private var pendingSeek: (target: Double, deadline: Date)?
     @ObservationIgnored private var lastPreviewSeekAt: Date = .distantPast
+    /// Commands given while not connected, sent once the socket opens.
+    @ObservationIgnored private var pendingCommands: [RemoteCommand] = []
+    /// Set while reconnecting after a working socket died, so it's tried once.
+    @ObservationIgnored private var hasRetriedDrop = false
 
     init() {
         // URLSession calls its delegate on a background queue, so the delegate
@@ -112,6 +116,7 @@ final class WebSocketManager {
             guard task === webSocketTask, connectionStatus == .connecting else { return }
 
             connectionStatus = .disconnected
+            pendingCommands = []
 
             if isAutoConnecting {
                 clearSavedConnectionData()
@@ -126,6 +131,8 @@ final class WebSocketManager {
         isManualDisconnect = true
         webSocketTask?.cancel(with: .goingAway, reason: nil)
         webSocketTask = nil
+        connectionData = nil
+        pendingCommands = []
         connectionStatus = .disconnected
         errorMessage = ""
 
@@ -138,8 +145,14 @@ final class WebSocketManager {
     }
 
     func togglePlayPause() {
-        guard connectionStatus == .connected, var state = playback else { return }
-        sendCommand(state.paused ? "play" : "pause")
+        guard let playback else { return }
+        setPaused(!playback.paused)
+    }
+
+    /// Works while disconnected too (from the lock screen): it reconnects.
+    func setPaused(_ paused: Bool) {
+        guard var state = playback, state.paused != paused else { return }
+        sendCommand(paused ? "pause" : "play")
 
         // Answer the tap right away; the plugin's update confirms it. Pausing
         // also stops the position, but resuming waits for IINA to actually move.
@@ -156,6 +169,8 @@ final class WebSocketManager {
     /// While the scrubber is dragged: shows the frame on the Mac, throttled,
     /// at the nearest keyframe so IINA keeps up.
     func previewSeek(to position: Double) {
+        // Not worth reconnecting for: the final seek on release is what counts.
+        guard connectionStatus == .connected else { return }
         let now = Date()
         guard now.timeIntervalSince(lastPreviewSeekAt) >= Self.previewSeekInterval else { return }
         lastPreviewSeekAt = now
@@ -163,7 +178,7 @@ final class WebSocketManager {
     }
 
     func seek(to position: Double) {
-        guard connectionStatus == .connected, var state = playback else { return }
+        guard var state = playback else { return }
         sendCommand("seekTo", position: position, exact: true)
 
         let now = Date()
@@ -174,10 +189,7 @@ final class WebSocketManager {
     }
 
     func sendCommand(_ command: String, subtitleId: Int? = nil, position: Double? = nil, exact: Bool? = nil) {
-        guard let connectionData = connectionData,
-              let task = webSocketTask,
-              connectionStatus == .connected
-        else { return }
+        guard let connectionData else { return }
 
         let remoteCommand = RemoteCommand(
             command: command,
@@ -187,6 +199,19 @@ final class WebSocketManager {
             exact: exact
         )
 
+        guard connectionStatus == .connected, let task = webSocketTask else {
+            // Lock screen commands can come after the socket dropped while the
+            // app was suspended: send them once reconnected.
+            pendingCommands.append(remoteCommand)
+            if connectionStatus == .disconnected {
+                connect(to: connectionData)
+            }
+            return
+        }
+        send(remoteCommand, on: task, isRetry: false)
+    }
+
+    private func send(_ remoteCommand: RemoteCommand, on task: URLSessionWebSocketTask, isRetry: Bool) {
         let data: Data
         do {
             data = try JSONEncoder().encode(remoteCommand)
@@ -199,6 +224,19 @@ final class WebSocketManager {
             do {
                 try await task.send(.data(data))
             } catch {
+                // The socket may have died while the app was suspended; the
+                // receive loop notices too and reconnects. Try once more there.
+                if !isRetry, !isManualDisconnect, let connectionData {
+                    if connectionStatus == .connected, let current = webSocketTask, current !== task {
+                        send(remoteCommand, on: current, isRetry: true)
+                    } else {
+                        pendingCommands.append(remoteCommand)
+                        if connectionStatus == .disconnected {
+                            connect(to: connectionData)
+                        }
+                    }
+                    return
+                }
                 guard task === webSocketTask else { return }
                 errorMessage = "Failed to send command: \(error.localizedDescription)"
             }
@@ -261,16 +299,28 @@ final class WebSocketManager {
         // A failure from a replaced socket says nothing about the current one.
         guard task === webSocketTask else { return }
 
+        let wasConnected = connectionStatus == .connected
         connectionStatus = .disconnected
 
         guard !isManualDisconnect else { return }
 
         if isAutoConnecting {
+            pendingCommands = []
             clearSavedConnectionData()
             isAutoConnecting = false
-        } else {
-            errorMessage = "Connection failed: \(error.localizedDescription)"
+            return
         }
+
+        // A socket that worked and then died, usually because iOS suspended
+        // the app while IINA was paused: reconnect once, quietly.
+        if wasConnected, !hasRetriedDrop, let connectionData {
+            hasRetriedDrop = true
+            connect(to: connectionData)
+            return
+        }
+
+        pendingCommands = []
+        errorMessage = "Connection failed: \(error.localizedDescription)"
     }
 
     private func handle(_ event: SocketEvent) {
@@ -287,6 +337,13 @@ final class WebSocketManager {
             }
 
             isAutoConnecting = false
+            hasRetriedDrop = false
+
+            let pending = pendingCommands
+            pendingCommands = []
+            for command in pending {
+                send(command, on: task, isRetry: true)
+            }
 
         case let .closed(task):
             guard task === webSocketTask else { return }
