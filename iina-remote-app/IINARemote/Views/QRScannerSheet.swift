@@ -29,26 +29,21 @@ struct QRScannerSheet: View {
                     Spacer()
 
                     if !scanner.scanningError.isEmpty {
-                        Text("Error: \(scanner.scanningError)")
-                            .padding()
-                            .background(Color.red)
-                            .foregroundStyle(.white)
-                            .clipShape(.rect(cornerRadius: 10))
+                        NoticeBanner(text: scanner.scanningError)
                             .padding()
                     }
 
                     if scanner.isScanning {
-                        VStack {
-                            RoundedRectangle(cornerSize: .init(width: 10, height: 10))
-                                .stroke(Color.white, lineWidth: 2)
+                        VStack(spacing: 20) {
+                            RoundedRectangle(cornerRadius: 20)
+                                .stroke(.white, lineWidth: 3)
                                 .frame(width: 250, height: 250)
-                                .background(Color.clear)
 
-                            Text("Position QR code within the frame")
-                                .foregroundStyle(.white)
-                                .padding()
-                                .background(Color.black.opacity(0.7))
-                                .clipShape(.rect(cornerRadius: 8))
+                            Text("Point at the QR code in IINA")
+                                .font(.subheadline)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(.ultraThinMaterial, in: .capsule)
                         }
                     }
 
@@ -57,13 +52,13 @@ struct QRScannerSheet: View {
             }
             .navigationTitle("Scan QR Code")
             .navigationBarTitleDisplayMode(.inline)
+            .preferredColorScheme(.dark)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cancel") {
+                    Button("Cancel", role: .cancel) {
                         scanner.stopScanning()
                         onCancel()
                     }
-                    .foregroundStyle(.white)
                 }
             }
         }

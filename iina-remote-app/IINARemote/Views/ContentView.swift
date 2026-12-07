@@ -20,65 +20,59 @@ struct ContentView: View {
         return qrScanner.scanningError
     }
 
+    private var isConnected: Bool { webSocketManager.connectionStatus == .connected }
+
+    /// Reconnecting after the app was in the background: stay on Now Playing
+    /// rather than flashing the connect screen.
+    private var showsNowPlaying: Bool {
+        isConnected || (webSocketManager.connectionStatus == .connecting && webSocketManager.playback != nil)
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                StatusView(
-                    status: webSocketManager.connectionStatus,
-                    errorMessage: errorMessage
-                )
-
-                ConnectionButtonsView(
-                    status: webSocketManager.connectionStatus,
-                    onConnect: { showingScanner = true },
-                    onDisconnect: {
-                        webSocketManager.disconnect()
-                        qrScanner.connectionData = nil
-                    }
-                )
-
-                VStack(spacing: 8) {
-                    Text(webSocketManager.connectionStatus == .connected ? "Now Playing" : "Waiting to connect")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Text(webSocketManager.currentTitle.isEmpty ? " " : webSocketManager.currentTitle)
-                        .font(.headline)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-
-                    PlaybackScrubber(
+            Group {
+                if showsNowPlaying {
+                    NowPlayingView(
+                        title: webSocketManager.currentTitle,
                         playback: webSocketManager.playback,
-                        isEnabled: webSocketManager.connectionStatus == .connected,
+                        subtitleTracks: webSocketManager.subtitleTracks,
+                        currentSubtitleId: webSocketManager.currentSubtitleId,
+                        isEnabled: isConnected,
+                        notice: errorMessage,
+                        onTogglePlayPause: { webSocketManager.togglePlayPause() },
+                        onForward: { webSocketManager.sendCommand("forward") },
+                        onBackward: { webSocketManager.sendCommand("backward") },
                         onScrub: { webSocketManager.previewSeek(to: $0) },
-                        onSeek: { webSocketManager.seek(to: $0) }
+                        onSeek: { webSocketManager.seek(to: $0) },
+                        onSelectSubtitle: { webSocketManager.selectSubtitle($0) },
+                        onSubtitleSmaller: { webSocketManager.sendCommand("subtitleSmaller") },
+                        onSubtitleLarger: { webSocketManager.sendCommand("subtitleLarger") }
+                    )
+                } else {
+                    ConnectView(
+                        isConnecting: webSocketManager.connectionStatus == .connecting,
+                        notice: errorMessage,
+                        onScan: { showingScanner = true }
                     )
                 }
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Color(.systemBackground).opacity(0.5))
-                .clipShape(.rect(cornerRadius: 12))
-                .opacity(webSocketManager.connectionStatus == .connected ? 1 : 0.6)
-
-                Spacer()
-
-                MediaControlsView(
-                    isEnabled: webSocketManager.connectionStatus == .connected,
-                    subtitleTracks: webSocketManager.subtitleTracks,
-                    currentSubtitleId: webSocketManager.currentSubtitleId,
-                    isPaused: webSocketManager.playback?.paused ?? true,
-                    onTogglePlayPause: { webSocketManager.togglePlayPause() },
-                    onForward: { webSocketManager.sendCommand("forward") },
-                    onBackward: { webSocketManager.sendCommand("backward") },
-                    onSelectSubtitle: { webSocketManager.selectSubtitle($0) },
-                    onSubtitleSmaller: { webSocketManager.sendCommand("subtitleSmaller") },
-                    onSubtitleLarger: { webSocketManager.sendCommand("subtitleLarger") }
-                )
             }
-            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AuroraBackground())
-            .navigationTitle("IINA Remote")
+            .toolbar {
+                if showsNowPlaying {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu("More", systemImage: "ellipsis") {
+                            Button("Disconnect", systemImage: "xmark", role: .destructive) {
+                                webSocketManager.disconnect()
+                                qrScanner.connectionData = nil
+                            }
+                        }
+                    }
+                }
+            }
         }
+        // A media remote, over a dark background: dark whatever the system setting.
+        .preferredColorScheme(.dark)
         .sheet(isPresented: $showingScanner) {
             QRScannerSheet(
                 scanner: qrScanner,
