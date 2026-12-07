@@ -1,5 +1,6 @@
 import { getLocalIPv4, getConnectionQr, generateToken } from "./utils";
 import { startServer, revokeConnections } from "./server";
+import { findDetails } from "./details";
 
 const { menu, overlay, core, preferences } = iina;
 const keyBinding = "q";
@@ -51,7 +52,7 @@ iina.event.on("iina.window-loaded", async () => {
       throw error;
     }
   }
-  startServer(getToken, (successPort) => {
+  startServer(getToken, findDetails, (successPort) => {
     port = successPort;
     overlay.loadFile("./overlay.html");
   });

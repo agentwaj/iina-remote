@@ -41,7 +41,7 @@ final class NowPlayingController {
             start()
         }
         syncSilence(with: manager.playback)
-        publishInfo(title: manager.currentTitle, playback: manager.playback)
+        publishInfo(title: manager.currentTitle, artwork: manager.artwork, playback: manager.playback)
     }
 
     // MARK: - Lifecycle
@@ -133,12 +133,16 @@ final class NowPlayingController {
 
     // MARK: - Info
 
-    private func publishInfo(title: String, playback: PlaybackState?) {
+    private func publishInfo(title: String, artwork: UIImage?, playback: PlaybackState?) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title.isEmpty ? "Nothing Playing" : title,
             MPMediaItemPropertyArtist: "IINA",
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
         ]
+
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = Self.makeArtwork(artwork)
+        }
 
         if let playback {
             // iOS moves the elapsed time on by itself at this rate, as the app
@@ -150,6 +154,12 @@ final class NowPlayingController {
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// MediaPlayer asks for the image on a background queue. Built here, the
+    /// closure doesn't inherit the main actor, which Swift would trap on.
+    private nonisolated static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     // MARK: - Commands

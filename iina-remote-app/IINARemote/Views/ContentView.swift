@@ -36,6 +36,8 @@ struct ContentView: View {
                 if showsNowPlaying {
                     NowPlayingView(
                         title: webSocketManager.currentTitle,
+                        artwork: webSocketManager.artwork,
+                        imdbRating: webSocketManager.imdbRating,
                         playback: webSocketManager.playback,
                         subtitleTracks: webSocketManager.subtitleTracks,
                         currentSubtitleId: webSocketManager.currentSubtitleId,
@@ -118,10 +120,18 @@ private struct NowPlayingInputs: Equatable {
     let isConnected: Bool
     let title: String
     let playback: PlaybackState?
+    let artwork: UIImage?
 
     init(_ manager: WebSocketManager) {
         isConnected = manager.connectionStatus == .connected
         title = manager.currentTitle
         playback = manager.playback
+        artwork = manager.artwork
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        // The same image object, not the same pixels: each update makes a new one.
+        lhs.isConnected == rhs.isConnected && lhs.title == rhs.title
+            && lhs.playback == rhs.playback && lhs.artwork === rhs.artwork
     }
 }

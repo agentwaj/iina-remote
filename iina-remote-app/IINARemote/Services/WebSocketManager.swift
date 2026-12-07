@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 @Observable
 final class WebSocketManager {
@@ -18,6 +19,9 @@ final class WebSocketManager {
     private(set) var currentSubtitleId: Int = 0
     /// nil until the plugin reports it.
     private(set) var playback: PlaybackState?
+    /// nil when the file has none, or before the plugin finds it.
+    private(set) var artwork: UIImage?
+    private(set) var imdbRating: IMDbRating?
     /// The connected plugin is too old for this app; set from its hello message.
     private(set) var isPluginOutdated = false
 
@@ -81,6 +85,8 @@ final class WebSocketManager {
         subtitleTracks = []
         currentSubtitleId = 0
         playback = nil
+        artwork = nil
+        imdbRating = nil
         pendingSeek = nil
     }
 
@@ -266,6 +272,21 @@ final class WebSocketManager {
         )
     }
 
+    private func handleDetailsUpdate(_ update: DetailsUpdate) {
+        imdbRating = update.imdb
+        guard let encoded = update.artwork else {
+            artwork = nil
+            return
+        }
+        // The plugin always sends a JPEG it made itself, so this failing is a bug.
+        guard let data = Data(base64Encoded: encoded), let image = UIImage(data: data) else {
+            artwork = nil
+            errorMessage = "The plugin sent artwork this app couldn't read."
+            return
+        }
+        artwork = image
+    }
+
     // MARK: - Socket events
 
     private func receiveMessages(on task: URLSessionWebSocketTask) async {
@@ -421,6 +442,13 @@ final class WebSocketManager {
            playbackUpdate.type == "playback"
         {
             handlePlaybackUpdate(playbackUpdate)
+            return
+        }
+
+        if let detailsUpdate = try? JSONDecoder().decode(DetailsUpdate.self, from: data),
+           detailsUpdate.type == "details"
+        {
+            handleDetailsUpdate(detailsUpdate)
             return
         }
 

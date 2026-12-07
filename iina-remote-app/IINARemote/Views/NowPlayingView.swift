@@ -4,6 +4,8 @@ import SwiftUI
 /// scrubber, transport controls, then secondary controls along the bottom.
 struct NowPlayingView: View {
     let title: String
+    let artwork: UIImage?
+    let imdbRating: IMDbRating?
     let playback: PlaybackState?
     let subtitleTracks: [SubtitleTrack]
     let currentSubtitleId: Int
@@ -31,7 +33,7 @@ struct NowPlayingView: View {
 
             Spacer(minLength: 16)
 
-            artwork
+            artworkView
 
             Spacer(minLength: 24)
 
@@ -39,7 +41,7 @@ struct NowPlayingView: View {
                 Text(title.isEmpty ? "Nothing Playing" : title)
                     .font(.title3.bold())
                     .lineLimit(2)
-                Text(isEnabled ? "IINA" : "Reconnecting…")
+                Text(secondaryLine)
                     .font(.body)
                     .foregroundStyle(.secondary)
             }
@@ -83,20 +85,39 @@ struct NowPlayingView: View {
         .frame(maxWidth: 500)
     }
 
-    /// Stands in for artwork, as Music does for songs without any. Shrinks
+    /// Where Music puts the artist: here, the IMDb rating when there is one.
+    private var secondaryLine: String {
+        guard isEnabled else { return "Reconnecting…" }
+        guard let imdbRating else { return "IINA" }
+        return "IINA · IMDb \(imdbRating.rating.formatted(.number.precision(.fractionLength(1))))"
+    }
+
+    /// The poster, else a stand-in as Music has for songs without artwork.
+    /// Posters are taller than wide, so both are held to the same height:
+    /// the controls below don't move when one replaces the other. Shrinks
     /// first when the screen is short.
-    private var artwork: some View {
-        RoundedRectangle(cornerRadius: 20)
-            .fill(.white.opacity(0.08))
-            .overlay {
-                Image(systemName: "film")
-                    .font(.system(size: 72, weight: .light))
-                    .foregroundStyle(.tertiary)
+    private var artworkView: some View {
+        Group {
+            if let artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(.rect(cornerRadius: 20))
+                    .frame(maxWidth: 320, maxHeight: 320)
+            } else {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(.white.opacity(0.08))
+                    .overlay {
+                        Image(systemName: "film")
+                            .font(.system(size: 72, weight: .light))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 320)
             }
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: 320)
-            .layoutPriority(-1)
-            .accessibilityHidden(true)
+        }
+        .layoutPriority(-1)
+        .accessibilityHidden(true)
     }
 }
 
@@ -190,6 +211,8 @@ private struct SubtitleMenu: View {
     NavigationStack {
         NowPlayingView(
             title: "Big Buck Bunny.mkv",
+            artwork: nil,
+            imdbRating: IMDbRating(rating: 6.4, votes: 52_000),
             playback: playback,
             subtitleTracks: tracks,
             currentSubtitleId: 1,

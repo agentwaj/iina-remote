@@ -43,15 +43,27 @@ globalThis.iina = {
     command: (name, args) => fake.mpvCommands.push([name, ...args]),
   },
   event: { on: (name, cb) => (fake.events[name] = cb) },
+  console: { error: (message) => fake.errors.push(message) },
 };
+
+// Stands in for details.ts: each lookup waits until the test resolves it.
+fake.errors = [];
+fake.lookups = [];
+const findDetails = (path) =>
+  new Promise((resolve, reject) => fake.lookups.push({ path, resolve, reject }));
+// Lets awaited lookups finish before checking what was sent.
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 // Imported after the global exists: server.ts reads `iina` at load time.
 const { startServer, revokeConnections, PROTOCOL_VERSION } = await import(
   "../src/server.ts"
 );
 
-startServer(() => token, () => {});
+// As when IINA opens a file: it loads before the server is ready.
+fake.props = { path: "/Movies/Opened With IINA.mkv" };
+startServer(() => token, findDetails, () => {});
 fake.handlers.state("ready");
+const lookupsAtStartup = fake.lookups.map((lookup) => lookup.path);
 
 const send = (conn, body) =>
   fake.handlers.message(conn, { text: () => JSON.stringify(body) });
@@ -93,13 +105,14 @@ describe("auth", () => {
     assert.deepEqual(sentTo("c1"), []);
   });
 
-  test("with the right token, sends hello first, then the title, subtitles and playback", () => {
+  test("with the right token, sends hello first, then the title, subtitles, playback and details", () => {
     connect("c1");
-    const [hello, title, subtitles, playback] = sentTo("c1");
+    const [hello, title, subtitles, playback, details] = sentTo("c1");
     assert.deepEqual(hello, { type: "hello", protocolVersion: PROTOCOL_VERSION });
     assert.deepEqual(title, { type: "title", title: "Movie.mkv" });
     assert.equal(subtitles.type, "subtitles");
     assert.equal(playback.type, "playback");
+    assert.equal(details.type, "details");
   });
 
   for (const wrong of ["wrong", "", undefined, 42]) {
@@ -221,6 +234,76 @@ describe("title message", () => {
     fake.props = {};
     connect("c1");
     assert.deepEqual(sentTo("c1")[1], { type: "title", title: "No title" });
+  });
+});
+
+describe("details message", () => {
+  const found = { artwork: "base64", imdb: { rating: 8.5, votes: 331273 } };
+  const detailsFor = (conn) => sentTo(conn).filter((m) => m.type === "details");
+  let fileNumber = 0;
+  // A path no earlier test has loaded, since the plugin remembers the last one.
+  const loadNewFile = () => {
+    fake.props.path = `/Movies/File ${++fileNumber}.mkv`;
+    fake.events["mpv.media-title.changed"]();
+    return fake.lookups.at(-1);
+  };
+
+  beforeEach(() => {
+    fake.lookups = [];
+    fake.errors = [];
+  });
+
+  test("looks up the file that loaded before the server was ready", () => {
+    assert.deepEqual(lookupsAtStartup, ["/Movies/Opened With IINA.mkv"]);
+  });
+
+  test("clears the old details as soon as a new file loads, then sends what's found", async () => {
+    connect("c1");
+    fake.sent = [];
+    const lookup = loadNewFile();
+    assert.equal(lookup.path, fake.props.path);
+    assert.deepEqual(detailsFor("c1"), [{ type: "details", artwork: null, imdb: null }]);
+
+    lookup.resolve(found);
+    await settle();
+    assert.deepEqual(detailsFor("c1").at(-1), { type: "details", ...found });
+  });
+
+  test("doesn't look up the same file again when its title changes", () => {
+    loadNewFile();
+    fake.props["media-title"] = "Metadata Title";
+    fake.events["mpv.media-title.changed"]();
+    assert.equal(fake.lookups.length, 1);
+  });
+
+  test("drops a result that arrives after another file loaded", async () => {
+    connect("c1");
+    const first = loadNewFile();
+    const second = loadNewFile();
+    fake.sent = [];
+    first.resolve(found);
+    await settle();
+    assert.deepEqual(detailsFor("c1"), []);
+
+    second.resolve({ artwork: null, imdb: { rating: 7, votes: 10 } });
+    await settle();
+    assert.equal(detailsFor("c1").at(-1).imdb.rating, 7);
+  });
+
+  test("sends the found details to apps that connect later", async () => {
+    loadNewFile().resolve(found);
+    await settle();
+    connect("c2");
+    assert.deepEqual(detailsFor("c2"), [{ type: "details", ...found }]);
+  });
+
+  test("logs a failed lookup and keeps the details empty", async () => {
+    connect("c1");
+    loadNewFile().reject(new Error("offline"));
+    await settle();
+    assert.equal(fake.errors.length, 1);
+    assert.match(fake.errors[0], /offline/);
+    assert.deepEqual(detailsFor("c1").at(-1), { type: "details", artwork: null, imdb: null });
   });
 });
 

@@ -1,3 +1,5 @@
+import type { Details } from "./details";
+
 const { ws, core, mpv, event } = iina;
 
 // Bump whenever commands or messages change, and raise the app's
@@ -6,7 +8,8 @@ const { ws, core, mpv, event } = iina;
 // 2: subtitle track selection and size
 // 3: playback state and seekTo
 // 4: auth message first; nothing is sent before it, and commands carry no token
-export const PROTOCOL_VERSION = 4;
+// 5: details message (artwork and IMDb rating)
+export const PROTOCOL_VERSION = 5;
 
 interface RemoteCommand {
   command:
@@ -75,6 +78,12 @@ interface PlaybackUpdate {
   rate: number;
 }
 
+// Sent empty as soon as a new file loads, then again once its artwork and
+// rating are found, which can take a few seconds.
+interface DetailsUpdate extends Details {
+  type: "details";
+}
+
 // An entry of mpv's `track-list` property.
 interface MpvTrack {
   id: number;
@@ -90,10 +99,16 @@ const connections = new Set<string>();
 
 const unauthorized: UnauthorizedMessage = { type: "unauthorized" };
 
+// For the file playing, so newly connected apps get it without a new lookup.
+const noDetails: DetailsUpdate = { type: "details", artwork: null, imdb: null };
+let currentDetails = noDetails;
+let detailsPath = "";
+
 // Read on every auth rather than once, so a pairing reset (in any IINA
 // window) takes effect for new connections straight away.
 export const startServer = (
   getToken: () => string,
+  findDetails: (path: string) => Promise<Details>,
   onSuccess: (port: number) => void,
 ) => {
   const maxPort = 9000;
@@ -107,7 +122,7 @@ export const startServer = (
 
     if (state === "ready") {
       isActive = false;
-      setupHandlers(getToken);
+      setupHandlers(getToken, findDetails);
       onSuccess(attemptingPort);
     } else if ((state === "failed" || state === "cancelled") && !pendingRetry) {
       pendingRetry = true;
@@ -134,7 +149,10 @@ export const startServer = (
   tryPort();
 };
 
-const setupHandlers = (getToken: () => string) => {
+const setupHandlers = (
+  getToken: () => string,
+  findDetails: (path: string) => Promise<Details>,
+) => {
   ws.onMessage((connectionId, message) => {
     let parsed: unknown;
     try {
@@ -164,13 +182,43 @@ const setupHandlers = (getToken: () => string) => {
     }
   });
 
-  const broadcast = (message: TitleUpdate | SubtitleUpdate | PlaybackUpdate) => {
+  const broadcast = (
+    message: TitleUpdate | SubtitleUpdate | PlaybackUpdate | DetailsUpdate,
+  ) => {
     const text = JSON.stringify(message);
     connections.forEach((connectionId) => ws.sendText(connectionId, text));
   };
 
+  // Looked up by path, not title: the title changes again once the file's
+  // metadata is read, but it's the same file.
+  const refreshDetails = async () => {
+    const path = mpv.getString("path");
+    if (path === detailsPath) return;
+    detailsPath = path;
+    currentDetails = noDetails;
+    broadcast(currentDetails);
+    if (!path) return;
+
+    const details = await findDetails(path);
+    // Another file may have loaded while this one was looked up.
+    if (path !== detailsPath) return;
+    currentDetails = { type: "details", ...details };
+    broadcast(currentDetails);
+  };
+
+  const refreshDetailsReporting = () =>
+    refreshDetails().catch((error) =>
+      iina.console.error(`IINA Remote: couldn't find details for this file: ${error}`),
+    );
+
   // Fires when a new file loads, or once its metadata title is read.
-  event.on("mpv.media-title.changed", () => broadcast(getTitleUpdate()));
+  event.on("mpv.media-title.changed", () => {
+    broadcast(getTitleUpdate());
+    refreshDetailsReporting();
+  });
+  // The file opened with the window has usually loaded before the server is
+  // ready, so its title event came before anything was listening.
+  refreshDetailsReporting();
 
   // Fires when the user switches tracks (from IINA or the remote), a subtitle
   // file is added, or a new file loads.
@@ -201,6 +249,7 @@ const authorize = (connectionId: string, token: unknown, expected: string) => {
   send(connectionId, getTitleUpdate());
   send(connectionId, getSubtitleUpdate());
   send(connectionId, getPlaybackUpdate());
+  send(connectionId, currentDetails);
 };
 
 // For a pairing reset: this window's apps must scan again. IINA can't close a
