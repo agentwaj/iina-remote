@@ -7,6 +7,17 @@ export const getLocalIPv4 = async () => {
   return ip.stdout.trim();
 };
 
+// 128 random bits from the system's secure generator. IINA's JavaScript has
+// no crypto API, and Math.random() is predictable.
+export const generateToken = async () => {
+  const result = await iina.utils.exec("/usr/bin/openssl", ["rand", "-hex", "16"]);
+  const token = result.stdout.trim();
+  if (result.status !== 0 || !/^[0-9a-f]{32}$/.test(token)) {
+    throw new Error(`Couldn't generate a pairing token: ${result.stderr}`);
+  }
+  return token;
+};
+
 export const getConnectionQr = ({
   host,
   port,

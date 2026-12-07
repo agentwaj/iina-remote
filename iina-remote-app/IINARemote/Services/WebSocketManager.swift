@@ -6,7 +6,7 @@ final class WebSocketManager {
     private static let connectionDataKey = "SavedConnectionData"
     /// Raise when the app starts relying on newer plugin commands or messages.
     /// See PROTOCOL_VERSION in the plugin's server.ts.
-    private static let minimumPluginProtocolVersion = 3
+    private static let minimumPluginProtocolVersion = 4
     /// How often the scrubber may ask IINA to show a new frame while dragged.
     private static let previewSeekInterval: TimeInterval = 0.15
 
@@ -193,7 +193,6 @@ final class WebSocketManager {
 
         let remoteCommand = RemoteCommand(
             command: command,
-            token: connectionData.token,
             subtitleId: subtitleId,
             position: position,
             exact: exact
@@ -339,6 +338,12 @@ final class WebSocketManager {
             isAutoConnecting = false
             hasRetriedDrop = false
 
+            // First, so the plugin has it before any command below. A socket
+            // keeps messages in order.
+            if let connectionData {
+                sendAuth(token: connectionData.token, on: task)
+            }
+
             let pending = pendingCommands
             pendingCommands = []
             for command in pending {
@@ -352,7 +357,36 @@ final class WebSocketManager {
         }
     }
 
+    private func sendAuth(token: String, on task: URLSessionWebSocketTask) {
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(AuthMessage(token: token))
+        } catch {
+            errorMessage = "Failed to encode sign-in: \(error.localizedDescription)"
+            return
+        }
+        Task {
+            do {
+                try await task.send(.data(data))
+            } catch {
+                // The receive loop sees the dead socket too and handles it.
+                guard task === webSocketTask else { return }
+                errorMessage = "Failed to send sign-in: \(error.localizedDescription)"
+            }
+        }
+    }
+
     private func handleMessage(_ data: Data) {
+        let messageType = (try? JSONDecoder().decode(MessageEnvelope.self, from: data))?.type
+
+        // The token is wrong: IINA was paired again since this phone scanned.
+        // Forget it so the app doesn't keep trying, and say what to do.
+        if messageType == "unauthorized" {
+            disconnect()
+            errorMessage = "IINA no longer recognizes this phone. Press Q in IINA and scan the new QR code."
+            return
+        }
+
         if let hello = try? JSONDecoder().decode(HelloMessage.self, from: data),
            hello.type == "hello"
         {
@@ -361,7 +395,6 @@ final class WebSocketManager {
             return
         }
 
-        let messageType = (try? JSONDecoder().decode(MessageEnvelope.self, from: data))?.type
         // Hello is always sent first, so plugins from before the handshake
         // reveal themselves by pushing anything else before it.
         if messageType != nil, !hasReceivedHello {

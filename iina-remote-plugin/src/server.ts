@@ -5,7 +5,8 @@ const { ws, core, mpv, event } = iina;
 // 1: play/pause/seek and title (implicit: those plugins send no hello)
 // 2: subtitle track selection and size
 // 3: playback state and seekTo
-export const PROTOCOL_VERSION = 3;
+// 4: auth message first; nothing is sent before it, and commands carry no token
+export const PROTOCOL_VERSION = 4;
 
 interface RemoteCommand {
   command:
@@ -17,7 +18,6 @@ interface RemoteCommand {
     | "setSubtitle"
     | "subtitleLarger"
     | "subtitleSmaller";
-  token: string;
   // Only for "setSubtitle". 0 turns subtitles off, matching IINA's own "None" track.
   subtitleId?: number;
   // Only for "seekTo", in seconds from the start.
@@ -27,9 +27,22 @@ interface RemoteCommand {
   exact?: boolean;
 }
 
+// The app's first message on a connection. Until it carries the right token,
+// the connection is sent nothing and its commands are refused.
+interface AuthMessage {
+  type: "auth";
+  token: string;
+}
+
 type CommandResponse = { ok: true } | { ok: false; error: string };
 
-// Always the first message on a connection, so the app can tell whether
+// Sent for a wrong token, a command before auth, and to every connection
+// when the pairing is reset, so the app knows to ask for a new scan.
+interface UnauthorizedMessage {
+  type: "unauthorized";
+}
+
+// The first message on an authorized connection, so the app can tell whether
 // this plugin build supports what it needs.
 interface HelloMessage {
   type: "hello";
@@ -71,10 +84,16 @@ interface MpvTrack {
   selected?: boolean;
 }
 
+// Connections that sent the right token. Only these get updates and can
+// send commands.
 const connections = new Set<string>();
 
+const unauthorized: UnauthorizedMessage = { type: "unauthorized" };
+
+// Read on every auth rather than once, so a pairing reset (in any IINA
+// window) takes effect for new connections straight away.
 export const startServer = (
-  token: string,
+  getToken: () => string,
   onSuccess: (port: number) => void,
 ) => {
   const maxPort = 9000;
@@ -88,7 +107,7 @@ export const startServer = (
 
     if (state === "ready") {
       isActive = false;
-      setupHandlers(token);
+      setupHandlers(getToken);
       onSuccess(attemptingPort);
     } else if ((state === "failed" || state === "cancelled") && !pendingRetry) {
       pendingRetry = true;
@@ -115,27 +134,28 @@ export const startServer = (
   tryPort();
 };
 
-const setupHandlers = (token: string) => {
+const setupHandlers = (getToken: () => string) => {
   ws.onMessage((connectionId, message) => {
+    let parsed: unknown;
     try {
-      const command: RemoteCommand = JSON.parse(message.text());
-      if (command.token !== token) {
-        sendResponse(connectionId, { ok: false, error: "Invalid token" });
-        return;
-      }
-      sendResponse(connectionId, executeCommand(command));
+      parsed = JSON.parse(message.text());
     } catch (error) {
-      sendResponse(connectionId, { ok: false, error: "Invalid message" });
+      // Left undefined: reported as invalid below.
     }
-  });
+    if (typeof parsed !== "object" || parsed === null) {
+      sendResponse(connectionId, { ok: false, error: "Invalid message" });
+      return;
+    }
 
-  ws.onNewConnection((connectionId) => {
-    connections.add(connectionId);
-    const hello: HelloMessage = { type: "hello", protocolVersion: PROTOCOL_VERSION };
-    ws.sendText(connectionId, JSON.stringify(hello));
-    ws.sendText(connectionId, JSON.stringify(getTitleUpdate()));
-    ws.sendText(connectionId, JSON.stringify(getSubtitleUpdate()));
-    ws.sendText(connectionId, JSON.stringify(getPlaybackUpdate()));
+    if ("type" in parsed && parsed.type === "auth") {
+      authorize(connectionId, (parsed as AuthMessage).token, getToken());
+      return;
+    }
+    if (!connections.has(connectionId)) {
+      send(connectionId, unauthorized);
+      return;
+    }
+    sendResponse(connectionId, executeCommand(parsed as RemoteCommand));
   });
 
   ws.onConnectionStateUpdate((connectionId, state) => {
@@ -168,6 +188,30 @@ const setupHandlers = (token: string) => {
   event.on("mpv.duration.changed", broadcastPlayback);
   event.on("mpv.playback-restart", broadcastPlayback);
 };
+
+const authorize = (connectionId: string, token: unknown, expected: string) => {
+  if (typeof token !== "string" || token !== expected) {
+    connections.delete(connectionId);
+    send(connectionId, unauthorized);
+    return;
+  }
+  connections.add(connectionId);
+  const hello: HelloMessage = { type: "hello", protocolVersion: PROTOCOL_VERSION };
+  send(connectionId, hello);
+  send(connectionId, getTitleUpdate());
+  send(connectionId, getSubtitleUpdate());
+  send(connectionId, getPlaybackUpdate());
+};
+
+// For a pairing reset: this window's apps must scan again. IINA can't close a
+// connection, so they're just told and then ignored until they re-auth.
+export const revokeConnections = () => {
+  connections.forEach((connectionId) => send(connectionId, unauthorized));
+  connections.clear();
+};
+
+const send = (connectionId: string, message: object) =>
+  ws.sendText(connectionId, JSON.stringify(message));
 
 // The title IINA shows: the file's metadata title, else its file name.
 const getTitleUpdate = (): TitleUpdate => ({
@@ -262,5 +306,5 @@ const executeCommand = (command: RemoteCommand): CommandResponse => {
   }
 };
 
-const sendResponse = async (connectionId: string, response: CommandResponse) =>
-  ws.sendText(connectionId, JSON.stringify(response));
+const sendResponse = (connectionId: string, response: CommandResponse) =>
+  send(connectionId, response);

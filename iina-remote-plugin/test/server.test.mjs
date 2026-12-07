@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
 
-const TOKEN = "secret";
+let token = "secret";
 
 // A stand-in for IINA's `iina` global, recording what the plugin asks of it.
 const fake = {
@@ -46,18 +46,23 @@ globalThis.iina = {
 };
 
 // Imported after the global exists: server.ts reads `iina` at load time.
-const { startServer, PROTOCOL_VERSION } = await import("../src/server.ts");
+const { startServer, revokeConnections, PROTOCOL_VERSION } = await import(
+  "../src/server.ts"
+);
 
-startServer(TOKEN, () => {});
+startServer(() => token, () => {});
 fake.handlers.state("ready");
 
-const connect = (conn) => fake.handlers.connection(conn, { path: "/" });
 const send = (conn, body) =>
   fake.handlers.message(conn, { text: () => JSON.stringify(body) });
+// What the app does as soon as its socket opens.
+const connect = (conn, withToken = token) => send(conn, { type: "auth", token: withToken });
 const sentTo = (conn) => fake.sent.filter((s) => s.conn === conn).map((s) => s.message);
 const lastReply = (conn) => sentTo(conn).at(-1);
 
 beforeEach(() => {
+  token = "secret";
+  revokeConnections();
   fake.sent = [];
   fake.mpvCommands = [];
   fake.core.subtitle.id = 0;
@@ -79,14 +84,67 @@ beforeEach(() => {
   ];
 });
 
-describe("on connect", () => {
-  test("sends hello first, then the title, subtitles and playback", () => {
+describe("auth", () => {
+  test("sends nothing to a connection before it authenticates", () => {
+    fake.handlers.connection?.("c1", { path: "192.168.1.5:50000" });
+    fake.events["mpv.media-title.changed"]();
+    fake.events["mpv.sid.changed"]();
+    fake.events["mpv.pause.changed"]();
+    assert.deepEqual(sentTo("c1"), []);
+  });
+
+  test("with the right token, sends hello first, then the title, subtitles and playback", () => {
     connect("c1");
     const [hello, title, subtitles, playback] = sentTo("c1");
     assert.deepEqual(hello, { type: "hello", protocolVersion: PROTOCOL_VERSION });
     assert.deepEqual(title, { type: "title", title: "Movie.mkv" });
     assert.equal(subtitles.type, "subtitles");
     assert.equal(playback.type, "playback");
+  });
+
+  for (const wrong of ["wrong", "", undefined, 42]) {
+    test(`with token ${JSON.stringify(wrong)}, says unauthorized and nothing else`, () => {
+      // Sent directly: connect() would fill in the right token for undefined.
+      send("c1", { type: "auth", token: wrong });
+      fake.events["mpv.media-title.changed"]();
+      assert.deepEqual(sentTo("c1"), [{ type: "unauthorized" }]);
+    });
+  }
+
+  test("refuses commands from a connection that never authenticated", () => {
+    send("c1", { command: "setSubtitle", subtitleId: 2 });
+    assert.deepEqual(lastReply("c1"), { type: "unauthorized" });
+    assert.equal(fake.core.subtitle.id, 0);
+  });
+
+  test("a failed re-auth revokes a connection that was authorized", () => {
+    connect("c1");
+    connect("c1", "wrong");
+    fake.sent = [];
+    send("c1", { command: "pause" });
+    fake.events["mpv.pause.changed"]();
+    assert.deepEqual(sentTo("c1"), [{ type: "unauthorized" }]);
+  });
+
+  test("checks against the current token, so a reset applies to new auths", () => {
+    token = "new";
+    connect("c1", "secret");
+    assert.deepEqual(sentTo("c1"), [{ type: "unauthorized" }]);
+    connect("c2", "new");
+    assert.equal(sentTo("c2")[0].type, "hello");
+  });
+
+  test("revoking tells every authorized connection, then ignores them", () => {
+    connect("c1");
+    connect("c2");
+    fake.sent = [];
+    revokeConnections();
+    assert.deepEqual(fake.sent.map((s) => s.conn).sort(), ["c1", "c2"]);
+    assert.ok(fake.sent.every((s) => s.message.type === "unauthorized"));
+
+    fake.sent = [];
+    fake.events["mpv.media-title.changed"]();
+    assert.deepEqual(fake.sent, []);
   });
 });
 
@@ -210,64 +268,62 @@ describe("subtitle message", () => {
 });
 
 describe("commands", () => {
-  test("rejects a wrong token without acting", () => {
-    send("c1", { command: "setSubtitle", subtitleId: 2, token: "wrong" });
-    assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid token" });
-    assert.equal(fake.core.subtitle.id, 0);
-  });
+  beforeEach(() => connect("c1"));
 
-  test("rejects malformed JSON", () => {
-    fake.handlers.message("c1", { text: () => "not json" });
-    assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid message" });
-  });
+  for (const text of ["not json", "null", "5", '"auth"']) {
+    test(`rejects ${text} as an invalid message`, () => {
+      fake.handlers.message("c1", { text: () => text });
+      assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid message" });
+    });
+  }
 
   test("rejects an unknown command", () => {
-    send("c1", { command: "rewind", token: TOKEN });
+    send("c1", { command: "rewind" });
     assert.deepEqual(lastReply("c1"), { ok: false, error: "Unknown command" });
   });
 
   test("setSubtitle switches the track", () => {
-    send("c1", { command: "setSubtitle", subtitleId: 2, token: TOKEN });
+    send("c1", { command: "setSubtitle", subtitleId: 2 });
     assert.deepEqual(lastReply("c1"), { ok: true });
     assert.equal(fake.core.subtitle.id, 2);
   });
 
   test("setSubtitle with 0 turns subtitles off", () => {
     fake.core.subtitle.id = 1;
-    send("c1", { command: "setSubtitle", subtitleId: 0, token: TOKEN });
+    send("c1", { command: "setSubtitle", subtitleId: 0 });
     assert.equal(fake.core.subtitle.id, 0);
   });
 
   for (const subtitleId of [undefined, "2", 1.5]) {
     test(`setSubtitle rejects subtitleId ${JSON.stringify(subtitleId)}`, () => {
-      send("c1", { command: "setSubtitle", subtitleId, token: TOKEN });
+      send("c1", { command: "setSubtitle", subtitleId });
       assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid subtitle track" });
       assert.equal(fake.core.subtitle.id, 0);
     });
   }
 
   test("seekTo seeks exactly by default", () => {
-    send("c1", { command: "seekTo", position: 125.25, token: TOKEN });
+    send("c1", { command: "seekTo", position: 125.25 });
     assert.deepEqual(fake.mpvCommands, [["seek", "125.25", "absolute+exact"]]);
     assert.deepEqual(lastReply("c1"), { ok: true });
   });
 
   test("seekTo with exact false seeks to a keyframe", () => {
-    send("c1", { command: "seekTo", position: 30, exact: false, token: TOKEN });
+    send("c1", { command: "seekTo", position: 30, exact: false });
     assert.deepEqual(fake.mpvCommands, [["seek", "30", "absolute+keyframes"]]);
   });
 
   for (const position of [undefined, "30", -1, null]) {
     test(`seekTo rejects position ${JSON.stringify(position)}`, () => {
-      send("c1", { command: "seekTo", position, token: TOKEN });
+      send("c1", { command: "seekTo", position });
       assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid position" });
       assert.deepEqual(fake.mpvCommands, []);
     });
   }
 
   test("subtitleLarger and subtitleSmaller step sub-scale by 0.1", () => {
-    send("c1", { command: "subtitleLarger", token: TOKEN });
-    send("c1", { command: "subtitleSmaller", token: TOKEN });
+    send("c1", { command: "subtitleLarger" });
+    send("c1", { command: "subtitleSmaller" });
     assert.deepEqual(fake.mpvCommands, [
       ["add", "sub-scale", "0.1"],
       ["add", "sub-scale", "-0.1"],
