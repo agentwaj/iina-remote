@@ -16,7 +16,6 @@ const fake = {
   // mpv properties read through getNumber / getFlag.
   props: {},
   core: {
-    status: { title: "Movie.mkv" },
     subtitle: { id: 0 },
     resume() {},
     pause() {},
@@ -40,6 +39,7 @@ globalThis.iina = {
     // Like mpv, unavailable properties come back as something other than a number.
     getNumber: (name) => fake.props[name] ?? NaN,
     getFlag: (name) => fake.props[name] ?? false,
+    getString: (name) => fake.props[name] ?? "",
     command: (name, args) => fake.mpvCommands.push([name, ...args]),
   },
   event: { on: (name, cb) => (fake.events[name] = cb) },
@@ -61,7 +61,14 @@ beforeEach(() => {
   fake.sent = [];
   fake.mpvCommands = [];
   fake.core.subtitle.id = 0;
-  fake.props = { pause: false, "core-idle": false, "time-pos": 61.5, duration: 1440, speed: 1 };
+  fake.props = {
+    "media-title": "Movie.mkv",
+    pause: false,
+    "core-idle": false,
+    "time-pos": 61.5,
+    duration: 1440,
+    speed: 1,
+  };
   fake.trackList = [
     { id: 1, type: "video" },
     { id: 1, type: "sub", title: "English", lang: "eng", selected: true },
@@ -141,6 +148,22 @@ describe("playback message", () => {
       assert.equal(lastReply("c1").position, 90);
     });
   }
+});
+
+describe("title message", () => {
+  test("is broadcast when the title changes", () => {
+    connect("c1");
+    fake.sent = [];
+    fake.props["media-title"] = "Next Episode.mkv";
+    fake.events["mpv.media-title.changed"]();
+    assert.deepEqual(lastReply("c1"), { type: "title", title: "Next Episode.mkv" });
+  });
+
+  test("says No title when nothing is loaded", () => {
+    fake.props = {};
+    connect("c1");
+    assert.deepEqual(sentTo("c1")[1], { type: "title", title: "No title" });
+  });
 });
 
 describe("subtitle message", () => {

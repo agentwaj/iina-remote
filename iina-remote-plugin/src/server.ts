@@ -133,11 +133,7 @@ const setupHandlers = (token: string) => {
     connections.add(connectionId);
     const hello: HelloMessage = { type: "hello", protocolVersion: PROTOCOL_VERSION };
     ws.sendText(connectionId, JSON.stringify(hello));
-    const titleUpdate: TitleUpdate = {
-      type: "title",
-      title: core.status.title || "No title",
-    };
-    ws.sendText(connectionId, JSON.stringify(titleUpdate));
+    ws.sendText(connectionId, JSON.stringify(getTitleUpdate()));
     ws.sendText(connectionId, JSON.stringify(getSubtitleUpdate()));
     ws.sendText(connectionId, JSON.stringify(getPlaybackUpdate()));
   });
@@ -148,10 +144,13 @@ const setupHandlers = (token: string) => {
     }
   });
 
-  const broadcast = (message: SubtitleUpdate | PlaybackUpdate) => {
+  const broadcast = (message: TitleUpdate | SubtitleUpdate | PlaybackUpdate) => {
     const text = JSON.stringify(message);
     connections.forEach((connectionId) => ws.sendText(connectionId, text));
   };
+
+  // Fires when a new file loads, or once its metadata title is read.
+  event.on("mpv.media-title.changed", () => broadcast(getTitleUpdate()));
 
   // Fires when the user switches tracks (from IINA or the remote), a subtitle
   // file is added, or a new file loads.
@@ -169,6 +168,12 @@ const setupHandlers = (token: string) => {
   event.on("mpv.duration.changed", broadcastPlayback);
   event.on("mpv.playback-restart", broadcastPlayback);
 };
+
+// The title IINA shows: the file's metadata title, else its file name.
+const getTitleUpdate = (): TitleUpdate => ({
+  type: "title",
+  title: mpv.getString("media-title") || "No title",
+});
 
 // Read from mpv for the same reason as track-list below: IINA's cached
 // status can lag behind the events that trigger this.
