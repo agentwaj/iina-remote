@@ -17,12 +17,8 @@ const saveNewToken = async () => {
 };
 
 const postConnection = () => {
-  const token = getToken();
   overlay.postMessage("updateConnection", {
-    host,
-    port,
-    token,
-    qr: getConnectionQr({ host, port, token }),
+    qr: getConnectionQr({ host, port, token: getToken() }),
   });
 };
 
@@ -63,7 +59,6 @@ iina.event.on("iina.window-loaded", async () => {
 
 iina.event.on("iina.plugin-overlay-loaded", () => {
   postConnection();
-  overlay.postMessage("updateTitle", { title: core.status.title });
 
   menu.addItem(menu.item("Toggle connection QR", toggleOverlay, { keyBinding }));
   menu.addItem(
