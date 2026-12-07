@@ -4,8 +4,8 @@ struct MediaControlsView: View {
     let isEnabled: Bool
     let subtitleTracks: [SubtitleTrack]
     let currentSubtitleId: Int
-    let onPlay: () -> Void
-    let onPause: () -> Void
+    let isPaused: Bool
+    let onTogglePlayPause: () -> Void
     let onForward: () -> Void
     let onBackward: () -> Void
     let onSelectSubtitle: @MainActor (Int) -> Void
@@ -28,14 +28,8 @@ struct MediaControlsView: View {
                 )
 
                 MediaButton(
-                    icon: "pause.fill",
-                    action: onPause,
-                    isEnabled: isEnabled
-                )
-
-                MediaButton(
-                    icon: "play.fill",
-                    action: onPlay,
+                    icon: isPaused ? "play.fill" : "pause.fill",
+                    action: onTogglePlayPause,
                     isEnabled: isEnabled
                 )
 
@@ -123,9 +117,9 @@ private struct SubtitlePicker: View {
     let tracks = [SubtitleTrack(id: 1, title: "English [eng]"), SubtitleTrack(id: 2, title: "Signs & Songs [eng]")]
 
     VStack(spacing: 20) {
-        MediaControlsView(isEnabled: true, subtitleTracks: tracks, currentSubtitleId: 1, onPlay: {}, onPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
-        MediaControlsView(isEnabled: true, subtitleTracks: [], currentSubtitleId: 0, onPlay: {}, onPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
-        MediaControlsView(isEnabled: false, subtitleTracks: [], currentSubtitleId: 0, onPlay: {}, onPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
+        MediaControlsView(isEnabled: true, subtitleTracks: tracks, currentSubtitleId: 1, isPaused: false, onTogglePlayPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
+        MediaControlsView(isEnabled: true, subtitleTracks: [], currentSubtitleId: 0, isPaused: true, onTogglePlayPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
+        MediaControlsView(isEnabled: false, subtitleTracks: [], currentSubtitleId: 0, isPaused: true, onTogglePlayPause: {}, onForward: {}, onBackward: {}, onSelectSubtitle: { _ in }, onSubtitleSmaller: {}, onSubtitleLarger: {})
     }
     .padding()
     .frame(maxWidth: .infinity, maxHeight: .infinity)

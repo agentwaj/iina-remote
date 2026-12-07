@@ -9,6 +9,7 @@ struct MediaButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.title)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 60, height: 60)
                 .background(isEnabled ? Color.blue : Color.gray)
                 .foregroundStyle(.white)

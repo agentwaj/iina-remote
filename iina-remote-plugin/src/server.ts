@@ -4,7 +4,8 @@ const { ws, core, mpv, event } = iina;
 // minimumPluginProtocolVersion to match if the app depends on the change.
 // 1: play/pause/seek and title (implicit: those plugins send no hello)
 // 2: subtitle track selection and size
-export const PROTOCOL_VERSION = 2;
+// 3: playback state and seekTo
+export const PROTOCOL_VERSION = 3;
 
 interface RemoteCommand {
   command:
@@ -12,12 +13,18 @@ interface RemoteCommand {
     | "pause"
     | "forward"
     | "backward"
+    | "seekTo"
     | "setSubtitle"
     | "subtitleLarger"
     | "subtitleSmaller";
   token: string;
   // Only for "setSubtitle". 0 turns subtitles off, matching IINA's own "None" track.
   subtitleId?: number;
+  // Only for "seekTo", in seconds from the start.
+  position?: number;
+  // Only for "seekTo". false seeks to the nearest keyframe, which is much
+  // faster: the app uses it for previews while the scrubber is dragged.
+  exact?: boolean;
 }
 
 type CommandResponse = { ok: true } | { ok: false; error: string };
@@ -39,6 +46,20 @@ interface SubtitleUpdate {
   tracks: { id: number; title: string }[];
   // 0 when subtitles are off.
   currentId: number;
+}
+
+// Sent whenever playback stops or starts advancing, or jumps (a seek, a new
+// file). The app moves the position forward itself in between, at `rate`.
+interface PlaybackUpdate {
+  type: "playback";
+  // The pause button's state: whether the user paused.
+  paused: boolean;
+  // Seconds. 0 when nothing is loaded.
+  position: number;
+  duration: number;
+  // Seconds of video per second: 0 while paused, buffering or idle,
+  // otherwise the playback speed.
+  rate: number;
 }
 
 // An entry of mpv's `track-list` property.
@@ -118,6 +139,7 @@ const setupHandlers = (token: string) => {
     };
     ws.sendText(connectionId, JSON.stringify(titleUpdate));
     ws.sendText(connectionId, JSON.stringify(getSubtitleUpdate()));
+    ws.sendText(connectionId, JSON.stringify(getPlaybackUpdate()));
   });
 
   ws.onConnectionStateUpdate((connectionId, state) => {
@@ -126,14 +148,43 @@ const setupHandlers = (token: string) => {
     }
   });
 
+  const broadcast = (message: SubtitleUpdate | PlaybackUpdate) => {
+    const text = JSON.stringify(message);
+    connections.forEach((connectionId) => ws.sendText(connectionId, text));
+  };
+
   // Fires when the user switches tracks (from IINA or the remote), a subtitle
   // file is added, or a new file loads.
-  const broadcastSubtitles = () => {
-    const message = JSON.stringify(getSubtitleUpdate());
-    connections.forEach((connectionId) => ws.sendText(connectionId, message));
-  };
+  const broadcastSubtitles = () => broadcast(getSubtitleUpdate());
   event.on("mpv.sid.changed", broadcastSubtitles);
   event.on("mpv.track-list.changed", broadcastSubtitles);
+
+  // Not on every position change: that fires many times a second. These cover
+  // everything the app can't predict. core-idle covers pausing, buffering and
+  // reaching the end; playback-restart fires once a seek (from anywhere) lands.
+  const broadcastPlayback = () => broadcast(getPlaybackUpdate());
+  event.on("mpv.pause.changed", broadcastPlayback);
+  event.on("mpv.core-idle.changed", broadcastPlayback);
+  event.on("mpv.speed.changed", broadcastPlayback);
+  event.on("mpv.duration.changed", broadcastPlayback);
+  event.on("mpv.playback-restart", broadcastPlayback);
+};
+
+// Read from mpv for the same reason as track-list below: IINA's cached
+// status can lag behind the events that trigger this.
+const getPlaybackUpdate = (): PlaybackUpdate => {
+  // Unavailable properties (nothing loaded) don't come back as numbers.
+  const number = (name: string) => {
+    const value = mpv.getNumber(name);
+    return Number.isFinite(value) ? value : 0;
+  };
+  return {
+    type: "playback",
+    paused: mpv.getFlag("pause"),
+    position: number("time-pos"),
+    duration: number("duration"),
+    rate: mpv.getFlag("core-idle") ? 0 : number("speed"),
+  };
 };
 
 // Read mpv's track-list directly instead of core.subtitle: IINA refreshes its
@@ -172,6 +223,15 @@ const executeCommand = (command: RemoteCommand): CommandResponse => {
         break;
       case "backward":
         core.seek(-5, true);
+        break;
+      case "seekTo":
+        if (!Number.isFinite(command.position) || command.position! < 0) {
+          return { ok: false, error: "Invalid position" };
+        }
+        mpv.command("seek", [
+          String(command.position),
+          command.exact === false ? "absolute+keyframes" : "absolute+exact",
+        ]);
         break;
       case "setSubtitle":
         if (!Number.isInteger(command.subtitleId)) {

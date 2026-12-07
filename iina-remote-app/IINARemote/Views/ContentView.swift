@@ -46,6 +46,13 @@ struct ContentView: View {
                         .font(.headline)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
+
+                    PlaybackScrubber(
+                        playback: webSocketManager.playback,
+                        isEnabled: webSocketManager.connectionStatus == .connected,
+                        onScrub: { webSocketManager.previewSeek(to: $0) },
+                        onSeek: { webSocketManager.seek(to: $0) }
+                    )
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
@@ -59,8 +66,8 @@ struct ContentView: View {
                     isEnabled: webSocketManager.connectionStatus == .connected,
                     subtitleTracks: webSocketManager.subtitleTracks,
                     currentSubtitleId: webSocketManager.currentSubtitleId,
-                    onPlay: { webSocketManager.sendCommand("play") },
-                    onPause: { webSocketManager.sendCommand("pause") },
+                    isPaused: webSocketManager.playback?.paused ?? true,
+                    onTogglePlayPause: { webSocketManager.togglePlayPause() },
                     onForward: { webSocketManager.sendCommand("forward") },
                     onBackward: { webSocketManager.sendCommand("backward") },
                     onSelectSubtitle: { webSocketManager.selectSubtitle($0) },

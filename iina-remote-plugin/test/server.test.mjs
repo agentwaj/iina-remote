@@ -13,6 +13,8 @@ const fake = {
   sent: [],
   mpvCommands: [],
   trackList: [],
+  // mpv properties read through getNumber / getFlag.
+  props: {},
   core: {
     status: { title: "Movie.mkv" },
     subtitle: { id: 0 },
@@ -35,6 +37,9 @@ globalThis.iina = {
   core: fake.core,
   mpv: {
     getNative: (name) => (name === "track-list" ? fake.trackList : undefined),
+    // Like mpv, unavailable properties come back as something other than a number.
+    getNumber: (name) => fake.props[name] ?? NaN,
+    getFlag: (name) => fake.props[name] ?? false,
     command: (name, args) => fake.mpvCommands.push([name, ...args]),
   },
   event: { on: (name, cb) => (fake.events[name] = cb) },
@@ -56,6 +61,7 @@ beforeEach(() => {
   fake.sent = [];
   fake.mpvCommands = [];
   fake.core.subtitle.id = 0;
+  fake.props = { pause: false, "core-idle": false, "time-pos": 61.5, duration: 1440, speed: 1 };
   fake.trackList = [
     { id: 1, type: "video" },
     { id: 1, type: "sub", title: "English", lang: "eng", selected: true },
@@ -67,13 +73,74 @@ beforeEach(() => {
 });
 
 describe("on connect", () => {
-  test("sends hello first, then the title, then subtitles", () => {
+  test("sends hello first, then the title, subtitles and playback", () => {
     connect("c1");
-    const [hello, title, subtitles] = sentTo("c1");
+    const [hello, title, subtitles, playback] = sentTo("c1");
     assert.deepEqual(hello, { type: "hello", protocolVersion: PROTOCOL_VERSION });
     assert.deepEqual(title, { type: "title", title: "Movie.mkv" });
     assert.equal(subtitles.type, "subtitles");
+    assert.equal(playback.type, "playback");
   });
+});
+
+describe("playback message", () => {
+  const playbackFor = (conn) => sentTo(conn).findLast((m) => m.type === "playback");
+
+  test("reports position, duration and rate while playing", () => {
+    fake.props.speed = 1.5;
+    connect("c1");
+    assert.deepEqual(playbackFor("c1"), {
+      type: "playback",
+      paused: false,
+      position: 61.5,
+      duration: 1440,
+      rate: 1.5,
+    });
+  });
+
+  test("has rate 0 when paused", () => {
+    fake.props.pause = true;
+    fake.props["core-idle"] = true;
+    connect("c1");
+    assert.equal(playbackFor("c1").paused, true);
+    assert.equal(playbackFor("c1").rate, 0);
+  });
+
+  test("has rate 0 but isn't paused while buffering", () => {
+    fake.props["core-idle"] = true;
+    connect("c1");
+    assert.equal(playbackFor("c1").paused, false);
+    assert.equal(playbackFor("c1").rate, 0);
+  });
+
+  test("reports zeros when nothing is loaded", () => {
+    fake.props = { "core-idle": true };
+    connect("c1");
+    assert.deepEqual(playbackFor("c1"), {
+      type: "playback",
+      paused: false,
+      position: 0,
+      duration: 0,
+      rate: 0,
+    });
+  });
+
+  for (const name of [
+    "mpv.pause.changed",
+    "mpv.core-idle.changed",
+    "mpv.speed.changed",
+    "mpv.duration.changed",
+    "mpv.playback-restart",
+  ]) {
+    test(`is broadcast on ${name}`, () => {
+      connect("c1");
+      fake.sent = [];
+      fake.props["time-pos"] = 90;
+      fake.events[name]();
+      assert.equal(lastReply("c1").type, "playback");
+      assert.equal(lastReply("c1").position, 90);
+    });
+  }
 });
 
 describe("subtitle message", () => {
@@ -153,6 +220,25 @@ describe("commands", () => {
       send("c1", { command: "setSubtitle", subtitleId, token: TOKEN });
       assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid subtitle track" });
       assert.equal(fake.core.subtitle.id, 0);
+    });
+  }
+
+  test("seekTo seeks exactly by default", () => {
+    send("c1", { command: "seekTo", position: 125.25, token: TOKEN });
+    assert.deepEqual(fake.mpvCommands, [["seek", "125.25", "absolute+exact"]]);
+    assert.deepEqual(lastReply("c1"), { ok: true });
+  });
+
+  test("seekTo with exact false seeks to a keyframe", () => {
+    send("c1", { command: "seekTo", position: 30, exact: false, token: TOKEN });
+    assert.deepEqual(fake.mpvCommands, [["seek", "30", "absolute+keyframes"]]);
+  });
+
+  for (const position of [undefined, "30", -1, null]) {
+    test(`seekTo rejects position ${JSON.stringify(position)}`, () => {
+      send("c1", { command: "seekTo", position, token: TOKEN });
+      assert.deepEqual(lastReply("c1"), { ok: false, error: "Invalid position" });
+      assert.deepEqual(fake.mpvCommands, []);
     });
   }
 

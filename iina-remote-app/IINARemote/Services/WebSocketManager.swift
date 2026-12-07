@@ -6,7 +6,9 @@ final class WebSocketManager {
     private static let connectionDataKey = "SavedConnectionData"
     /// Raise when the app starts relying on newer plugin commands or messages.
     /// See PROTOCOL_VERSION in the plugin's server.ts.
-    private static let minimumPluginProtocolVersion = 2
+    private static let minimumPluginProtocolVersion = 3
+    /// How often the scrubber may ask IINA to show a new frame while dragged.
+    private static let previewSeekInterval: TimeInterval = 0.15
 
     private(set) var connectionStatus: ConnectionStatus = .disconnected
     private(set) var errorMessage: String = ""
@@ -14,6 +16,8 @@ final class WebSocketManager {
     private(set) var subtitleTracks: [SubtitleTrack] = []
     /// 0 when subtitles are off.
     private(set) var currentSubtitleId: Int = 0
+    /// nil until the plugin reports it.
+    private(set) var playback: PlaybackState?
     /// The connected plugin is too old for this app; set from its hello message.
     private(set) var isPluginOutdated = false
 
@@ -24,6 +28,9 @@ final class WebSocketManager {
     @ObservationIgnored private var isAutoConnecting = false
     @ObservationIgnored private let urlSession: URLSession
     @ObservationIgnored private var socketEventsTask: Task<Void, Never>?
+    /// Where the user last let go of the scrubber, until IINA reports arriving there.
+    @ObservationIgnored private var pendingSeek: (target: Double, deadline: Date)?
+    @ObservationIgnored private var lastPreviewSeekAt: Date = .distantPast
 
     init() {
         // URLSession calls its delegate on a background queue, so the delegate
@@ -69,6 +76,8 @@ final class WebSocketManager {
         currentTitle = ""
         subtitleTracks = []
         currentSubtitleId = 0
+        playback = nil
+        pendingSeek = nil
     }
 
     func autoConnectIfPossible() {
@@ -128,13 +137,55 @@ final class WebSocketManager {
         sendCommand("setSubtitle", subtitleId: id)
     }
 
-    func sendCommand(_ command: String, subtitleId: Int? = nil) {
+    func togglePlayPause() {
+        guard connectionStatus == .connected, var state = playback else { return }
+        sendCommand(state.paused ? "play" : "pause")
+
+        // Answer the tap right away; the plugin's update confirms it. Pausing
+        // also stops the position, but resuming waits for IINA to actually move.
+        let now = Date()
+        if !state.paused {
+            state.position = state.position(at: now)
+            state.rate = 0
+            state.updatedAt = now
+        }
+        state.paused.toggle()
+        playback = state
+    }
+
+    /// While the scrubber is dragged: shows the frame on the Mac, throttled,
+    /// at the nearest keyframe so IINA keeps up.
+    func previewSeek(to position: Double) {
+        let now = Date()
+        guard now.timeIntervalSince(lastPreviewSeekAt) >= Self.previewSeekInterval else { return }
+        lastPreviewSeekAt = now
+        sendCommand("seekTo", position: position, exact: false)
+    }
+
+    func seek(to position: Double) {
+        guard connectionStatus == .connected, var state = playback else { return }
+        sendCommand("seekTo", position: position, exact: true)
+
+        let now = Date()
+        state.position = position
+        state.updatedAt = now
+        playback = state
+        pendingSeek = (position, now.addingTimeInterval(2))
+    }
+
+    func sendCommand(_ command: String, subtitleId: Int? = nil, position: Double? = nil, exact: Bool? = nil) {
         guard let connectionData = connectionData,
               let task = webSocketTask,
               connectionStatus == .connected
         else { return }
 
-        let remoteCommand = RemoteCommand(command: command, token: connectionData.token, subtitleId: subtitleId)
+        let remoteCommand = RemoteCommand(
+            command: command,
+            token: connectionData.token,
+            subtitleId: subtitleId,
+            position: position,
+            exact: exact
+        )
 
         let data: Data
         do {
@@ -152,6 +203,30 @@ final class WebSocketManager {
                 errorMessage = "Failed to send command: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func handlePlaybackUpdate(_ update: PlaybackUpdate) {
+        let now = Date()
+        var position = update.position
+
+        // Preview seeks from the drag can land after the user lets go. Keep
+        // showing where they let go, so the scrubber doesn't jump back, until
+        // the final seek arrives or it's clearly not going to.
+        if let pendingSeek {
+            if now < pendingSeek.deadline, abs(update.position - pendingSeek.target) > 0.5, let playback {
+                position = playback.position(at: now)
+            } else {
+                self.pendingSeek = nil
+            }
+        }
+
+        playback = PlaybackState(
+            paused: update.paused,
+            position: position,
+            duration: update.duration,
+            rate: update.rate,
+            updatedAt: now
+        )
     }
 
     // MARK: - Socket events
@@ -249,6 +324,13 @@ final class WebSocketManager {
         {
             subtitleTracks = subtitleUpdate.tracks
             currentSubtitleId = subtitleUpdate.currentId
+            return
+        }
+
+        if let playbackUpdate = try? JSONDecoder().decode(PlaybackUpdate.self, from: data),
+           playbackUpdate.type == "playback"
+        {
+            handlePlaybackUpdate(playbackUpdate)
             return
         }
 
