@@ -31,11 +31,9 @@ struct NowPlayingView: View {
                 NoticeBanner(text: notice)
             }
 
-            Spacer(minLength: 16)
-
             artworkView
-
-            Spacer(minLength: 24)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.isEmpty ? "Nothing Playing" : title)
@@ -92,10 +90,10 @@ struct NowPlayingView: View {
         return "IINA · IMDb \(imdbRating.rating.formatted(.number.precision(.fractionLength(1))))"
     }
 
-    /// The poster, else a stand-in as Music has for songs without artwork.
-    /// Posters are taller than wide, so both are held to the same height:
-    /// the controls below don't move when one replaces the other. Shrinks
-    /// first when the screen is short.
+    /// The poster, as large as the space above the controls allows, else a
+    /// stand-in as Music has for songs without artwork. The area takes all
+    /// the leftover height either way, so the controls don't move when one
+    /// replaces the other, and it gives way first when the screen is short.
     private var artworkView: some View {
         Group {
             if let artwork {
@@ -103,7 +101,6 @@ struct NowPlayingView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .clipShape(.rect(cornerRadius: 20))
-                    .frame(maxWidth: 320, maxHeight: 320)
             } else {
                 RoundedRectangle(cornerRadius: 20)
                     .fill(.white.opacity(0.08))
@@ -116,6 +113,7 @@ struct NowPlayingView: View {
                     .frame(maxWidth: 320)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .layoutPriority(-1)
         .accessibilityHidden(true)
     }
