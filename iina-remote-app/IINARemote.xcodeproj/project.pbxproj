@@ -258,6 +258,7 @@
 				DEVELOPMENT_TEAM = 8M492N7Q4Q;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "IINA Remote";
 				INFOPLIST_KEY_NSCameraUsageDescription = "This app uses the camera to scan QR codes that contain connection information for remote control of IINA media player.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -292,6 +293,7 @@
 				DEVELOPMENT_TEAM = 8M492N7Q4Q;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "IINA Remote";
 				INFOPLIST_KEY_NSCameraUsageDescription = "This app uses the camera to scan QR codes that contain connection information for remote control of IINA media player.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

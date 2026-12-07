@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @State private var webSocketManager = WebSocketManager()
     @State private var qrScanner = QRScannerManager()
+    @State private var nowPlaying = NowPlayingController()
     @State private var showingScanner = false
     // Returning goes background → inactive → active, so the phase that
     // precedes .active is never .background; remember it instead.
@@ -15,6 +16,7 @@ struct ContentView: View {
             return "The IINA plugin is out of date. Update it and restart IINA."
         }
         if !webSocketManager.errorMessage.isEmpty { return webSocketManager.errorMessage }
+        if !nowPlaying.errorMessage.isEmpty { return nowPlaying.errorMessage }
         // Scanner errors are about getting connected; once connected they're stale.
         if webSocketManager.connectionStatus == .connected { return "" }
         return qrScanner.scanningError
@@ -86,13 +88,20 @@ struct ContentView: View {
         .onAppear {
             webSocketManager.autoConnectIfPossible()
         }
+        .onChange(of: NowPlayingInputs(webSocketManager), initial: true) {
+            nowPlaying.update(from: webSocketManager)
+        }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background:
                 wasInBackground = true
             case .active where wasInBackground:
                 wasInBackground = false
-                webSocketManager.autoConnectIfPossible()
+                // The lock screen controls keep the socket alive in the
+                // background, so it's often still connected.
+                if webSocketManager.connectionStatus != .connected {
+                    webSocketManager.autoConnectIfPossible()
+                }
             default:
                 break
             }
@@ -102,4 +111,17 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
+}
+
+/// What the lock screen controls show, so they update when any of it changes.
+private struct NowPlayingInputs: Equatable {
+    let isConnected: Bool
+    let title: String
+    let playback: PlaybackState?
+
+    init(_ manager: WebSocketManager) {
+        isConnected = manager.connectionStatus == .connected
+        title = manager.currentTitle
+        playback = manager.playback
+    }
 }
