@@ -238,7 +238,8 @@ describe("title message", () => {
 });
 
 describe("details message", () => {
-  const found = { artwork: "base64", imdb: { rating: 8.5, votes: 331273 } };
+  const found = { artwork: "base64", imdb: { rating: 8.5, votes: 331273 }, year: 2022 };
+  const empty = { type: "details", artwork: null, imdb: null, year: null };
   const detailsFor = (conn) => sentTo(conn).filter((m) => m.type === "details");
   let fileNumber = 0;
   // A path no earlier test has loaded, since the plugin remembers the last one.
@@ -262,7 +263,7 @@ describe("details message", () => {
     fake.sent = [];
     const lookup = loadNewFile();
     assert.equal(lookup.path, fake.props.path);
-    assert.deepEqual(detailsFor("c1"), [{ type: "details", artwork: null, imdb: null }]);
+    assert.deepEqual(detailsFor("c1"), [empty]);
 
     lookup.resolve(found);
     await settle();
@@ -285,7 +286,7 @@ describe("details message", () => {
     await settle();
     assert.deepEqual(detailsFor("c1"), []);
 
-    second.resolve({ artwork: null, imdb: { rating: 7, votes: 10 } });
+    second.resolve({ artwork: null, imdb: { rating: 7, votes: 10 }, year: 1999 });
     await settle();
     assert.equal(detailsFor("c1").at(-1).imdb.rating, 7);
   });
@@ -303,7 +304,7 @@ describe("details message", () => {
     await settle();
     assert.equal(fake.errors.length, 1);
     assert.match(fake.errors[0], /offline/);
-    assert.deepEqual(detailsFor("c1").at(-1), { type: "details", artwork: null, imdb: null });
+    assert.deepEqual(detailsFor("c1").at(-1), empty);
   });
 });
 

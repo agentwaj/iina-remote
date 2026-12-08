@@ -6,6 +6,7 @@ struct NowPlayingView: View {
     let title: String
     let artwork: UIImage?
     let imdbRating: IMDbRating?
+    let releaseYear: Int?
     let playback: PlaybackState?
     let subtitleTracks: [SubtitleTrack]
     let currentSubtitleId: Int
@@ -83,11 +84,17 @@ struct NowPlayingView: View {
         .frame(maxWidth: 500)
     }
 
-    /// Where Music puts the artist: here, the IMDb rating when there is one.
+    /// Where Music puts the artist: here, the year and IMDb rating, else
+    /// just where it's playing.
     private var secondaryLine: String {
         guard isEnabled else { return "Reconnecting…" }
-        guard let imdbRating else { return "IINA" }
-        return "IINA · IMDb \(imdbRating.rating.formatted(.number.precision(.fractionLength(1))))"
+        var parts: [String] = []
+        // Not formatted as a number, which would add a thousands separator.
+        if let releaseYear { parts.append(String(releaseYear)) }
+        if let imdbRating {
+            parts.append("IMDb \(imdbRating.rating.formatted(.number.precision(.fractionLength(1))))")
+        }
+        return parts.isEmpty ? "IINA" : parts.joined(separator: " · ")
     }
 
     /// The poster, as large as the space above the controls allows, else a
@@ -211,6 +218,7 @@ private struct SubtitleMenu: View {
             title: "Big Buck Bunny.mkv",
             artwork: nil,
             imdbRating: IMDbRating(rating: 6.4, votes: 52_000),
+            releaseYear: 2008,
             playback: playback,
             subtitleTracks: tracks,
             currentSubtitleId: 1,

@@ -22,6 +22,7 @@ final class WebSocketManager {
     /// nil when the file has none, or before the plugin finds it.
     private(set) var artwork: UIImage?
     private(set) var imdbRating: IMDbRating?
+    private(set) var releaseYear: Int?
     /// The connected plugin is too old for this app; set from its hello message.
     private(set) var isPluginOutdated = false
 
@@ -87,6 +88,7 @@ final class WebSocketManager {
         playback = nil
         artwork = nil
         imdbRating = nil
+        releaseYear = nil
         pendingSeek = nil
     }
 
@@ -274,6 +276,7 @@ final class WebSocketManager {
 
     private func handleDetailsUpdate(_ update: DetailsUpdate) {
         imdbRating = update.imdb
+        releaseYear = update.year
         guard let encoded = update.artwork else {
             artwork = nil
             return

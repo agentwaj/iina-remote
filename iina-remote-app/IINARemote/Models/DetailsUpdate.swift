@@ -7,6 +7,8 @@ struct DetailsUpdate: Codable {
     /// A base64-encoded JPEG, at most 600 px on its longest side.
     let artwork: String?
     let imdb: IMDbRating?
+    /// From the IMDb match. Plugins before protocol version 6 don't send it.
+    let year: Int?
 }
 
 struct IMDbRating: Codable, Equatable {

@@ -9,7 +9,8 @@ const { ws, core, mpv, event } = iina;
 // 3: playback state and seekTo
 // 4: auth message first; nothing is sent before it, and commands carry no token
 // 5: details message (artwork and IMDb rating)
-export const PROTOCOL_VERSION = 5;
+// 6: details carry the release year
+export const PROTOCOL_VERSION = 6;
 
 interface RemoteCommand {
   command:
@@ -100,7 +101,7 @@ const connections = new Set<string>();
 const unauthorized: UnauthorizedMessage = { type: "unauthorized" };
 
 // For the file playing, so newly connected apps get it without a new lookup.
-const noDetails: DetailsUpdate = { type: "details", artwork: null, imdb: null };
+const noDetails: DetailsUpdate = { type: "details", artwork: null, imdb: null, year: null };
 let currentDetails = noDetails;
 let detailsPath = "";
 

@@ -38,6 +38,7 @@ struct ContentView: View {
                         title: webSocketManager.currentTitle,
                         artwork: webSocketManager.artwork,
                         imdbRating: webSocketManager.imdbRating,
+                        releaseYear: webSocketManager.releaseYear,
                         playback: webSocketManager.playback,
                         subtitleTracks: webSocketManager.subtitleTracks,
                         currentSubtitleId: webSocketManager.currentSubtitleId,

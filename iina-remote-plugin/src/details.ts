@@ -10,6 +10,8 @@ export interface Details {
   // A JPEG, base64-encoded, at most 600 px on its longest side.
   artwork: string | null;
   imdb: { rating: number; votes: number } | null;
+  // From the IMDb match, never guessed from the file name.
+  year: number | null;
 }
 
 export interface ParsedName {
@@ -52,7 +54,7 @@ const parentPosterNames = ["poster.jpg", "poster.png", "folder.jpg", "folder.png
 
 export const findDetails = async (path: string): Promise<Details> => {
   // Streams (YouTube and the like) aren't on IMDb and have no folder.
-  if (!path || path.includes("://")) return { artwork: null, imdb: null };
+  if (!path || path.includes("://")) return { artwork: null, imdb: null, year: null };
 
   const fileName = path.split("/").pop() ?? "";
   const parsed = parseFileName(fileName);
@@ -68,7 +70,7 @@ export const findDetails = async (path: string): Promise<Details> => {
         : null,
     match ? reported("look up the IMDb rating", lookUpRating(match.id)) : null,
   ]);
-  return { artwork, imdb };
+  return { artwork, imdb, year: match?.year ?? null };
 };
 
 // The app just shows no artwork or rating; the reason goes to IINA's log.
