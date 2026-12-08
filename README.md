@@ -15,7 +15,7 @@ Remote control for [IINA](https://github.com/iina/iina). There is a WebSocket se
 2. Press `q` to toggle the connection QR code
 3. Scan QR code from app while connected to the same wifi network
 
-<img width="1024" height="512" alt="demo" src="https://github.com/user-attachments/assets/0a7afd18-9f01-41c2-b975-6c5e02720abc" />
+<img width="2048" height="1024" alt="iina-remote-demo" src="https://github.com/user-attachments/assets/120584cc-14bd-4f60-a9a7-2d2172686165" />
 
 ## Development
 
